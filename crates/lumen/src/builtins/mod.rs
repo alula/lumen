@@ -1723,10 +1723,9 @@ fn set_integrity_level(i: &mut Interp, obj: &Value, freeze: bool) -> Result<bool
             return Ok(true);
         }
     }
-    let proxy = proxy_pair(i, obj);
-    let keys: Vec<String> = if let Some((t, h)) = &proxy {
+    let keys: Vec<String> = if let Some((t, h)) = proxy_pair(i, obj) {
         let mut ks = Vec::new();
-        for k in proxy_own_keys(i, t, h)? {
+        for k in proxy_own_keys(i, &t, &h)? {
             ks.push(ab(i.to_property_key(&k))?);
         }
         ks
@@ -1742,31 +1741,47 @@ fn set_integrity_level(i: &mut Interp, obj: &Value, freeze: bool) -> Result<bool
             .collect()
     };
     for key in keys {
-        let is_accessor = if let Some((t, h)) = &proxy {
-            let d = proxy_gopd_value(i, t, h, &key)?;
-            matches!(&d, Value::Obj(o) if o.borrow().props.contains("get") || o.borrow().props.contains("set"))
+        let desc = if freeze {
+            let is_accessor = if let Some((t, h)) = proxy_pair(i, obj) {
+                let d = proxy_gopd_value(i, &t, &h, &key)?;
+                let Value::Obj(o) = d else {
+                    continue;
+                };
+                let b = o.borrow();
+                b.props.contains("get") || b.props.contains("set")
+            } else {
+                let Some(is_accessor) = obj
+                    .as_obj()
+                    .unwrap()
+                    .borrow()
+                    .props
+                    .get(&key)
+                    .map(|p| p.accessor())
+                else {
+                    continue;
+                };
+                is_accessor
+            };
+            PartialDesc {
+                configurable: Some(false),
+                writable: (!is_accessor).then_some(false),
+                ..PartialDesc::default()
+            }
         } else {
-            obj.as_obj()
-                .unwrap()
-                .borrow()
-                .props
-                .get(&key)
-                .map(|p| p.accessor())
-                .unwrap_or(false)
+            PartialDesc {
+                configurable: Some(false),
+                ..PartialDesc::default()
+            }
         };
-        let desc = i.new_object();
-        set_data(&desc, "configurable", Value::Bool(false));
-        if freeze && !is_accessor {
-            set_data(&desc, "writable", Value::Bool(false));
-        }
-        let ok = if let Some((t, h)) = &proxy {
-            ab(proxy_define_property(i, t, h, &key, &Value::Obj(desc)))?
+        let input = DescriptorInput::Internal(&desc);
+        let ok = if let Some((t, h)) = proxy_pair(i, obj) {
+            ab(proxy_define_property_input(i, &t, &h, &key, input))?
         } else {
-            ab(define_own_property(
+            ab(define_own_property_input(
                 i,
                 obj.as_obj().unwrap(),
                 &key,
-                &Value::Obj(desc),
+                input,
             ))?
         };
         if !ok {
